@@ -25,6 +25,7 @@ class ContributionResult(tuple):
     total_contributions: int
     brightest_day: Optional[Dict[str, Any]]
     commit_tracking_available: bool
+    has_duplicate_coords: bool
 
     def __new__(
         cls,
@@ -33,6 +34,7 @@ class ContributionResult(tuple):
         total_contributions: int,
         brightest_day: Optional[Dict[str, Any]],
         commit_tracking_available: bool = True,
+        has_duplicate_coords: bool = False,
     ):
         obj = super().__new__(cls, (grid_days, active_days, total_contributions, brightest_day))
         obj.grid_days = grid_days
@@ -40,6 +42,7 @@ class ContributionResult(tuple):
         obj.total_contributions = total_contributions
         obj.brightest_day = brightest_day
         obj.commit_tracking_available = commit_tracking_available
+        obj.has_duplicate_coords = has_duplicate_coords
         return obj
 
 
@@ -341,17 +344,20 @@ def fetch_contributions_web(
         )
 
     tooltip_map: Dict[str, int] = {}
-    for m in re.finditer(r'for="(contribution-day-component-\d+-\d+)"[^>]*>\s*([0-9]+|No)\s+contribution', r.text):
+    for m in re.finditer(r'for="(contribution-day-component-\d+-\d+)"[^>]*>\s*([0-9,]+|No)\s+contribution', r.text):
         day_id = m.group(1)
         cnt_str = m.group(2)
-        cnt = 0 if cnt_str == "No" else int(cnt_str)
+        cnt = 0 if cnt_str == "No" else int(cnt_str.replace(",", ""))
         tooltip_map[day_id] = cnt
 
     grid_days: Dict[Tuple[int, int], Dict[str, Any]] = {}
     active_days: List[Dict[str, Any]] = []
+    has_duplicate_coords = False
 
     for row_s, col_s, lvl_s, dt_s in matches:
         r_i, c_i, l_i = int(row_s), int(col_s), int(lvl_s)
+        if (c_i, r_i) in grid_days:
+            has_duplicate_coords = True
         day_id = f"contribution-day-component-{row_s}-{col_s}"
         count_verified = day_id in tooltip_map
         cnt = tooltip_map[day_id] if count_verified else l_i
@@ -371,7 +377,124 @@ def fetch_contributions_web(
 
     total = sum(d["count"] for d in grid_days.values())
     brightest = max(active_days, key=lambda x: x["count"]) if active_days else None
-    return ContributionResult(grid_days, active_days, total, brightest, commit_tracking_available=False)
+    return ContributionResult(
+        grid_days,
+        active_days,
+        total,
+        brightest,
+        commit_tracking_available=False,
+        has_duplicate_coords=has_duplicate_coords,
+    )
+
+
+def validate_public_calendar(web_res: ContributionResult) -> None:
+    """
+    Strictly validate that a public HTML calendar is structurally complete:
+    - Exact 53 x 7 grid (371 cells)
+    - Unique valid coordinates (0 <= col < 53, 0 <= row < 7)
+    - Unique valid ISO dates (YYYY-MM-DD)
+    - Valid contribution levels (0..4) and non-negative integer counts
+    - Every cell's tooltip count verified (never estimated count=level)
+    """
+    if getattr(web_res, "has_duplicate_coords", False):
+        raise RuntimeError("Invalid public calendar: duplicate grid coordinates detected.")
+
+    grid_days = web_res.grid_days
+    if len(grid_days) != 53 * 7:
+        raise RuntimeError(
+            f"Incomplete public calendar: expected 371 (53x7) cells, got {len(grid_days)}."
+        )
+
+    seen_dates: Set[str] = set()
+    for col in range(53):
+        for row in range(7):
+            item = grid_days.get((col, row))
+            if not isinstance(item, dict):
+                raise RuntimeError(f"Incomplete public calendar: missing cell ({col}, {row}).")
+            if item.get("col") != col or item.get("row") != row:
+                raise RuntimeError(
+                    f"Invalid public calendar coordinate at ({col}, {row}): "
+                    f"got ({item.get('col')}, {item.get('row')})."
+                )
+            if item.get("count_verified") is not True:
+                raise RuntimeError(
+                    f"Unverified public tooltip count at ({col}, {row}) date={item.get('date')!r}; "
+                    "refusing estimated count=level fallback."
+                )
+            cnt = item.get("count")
+            if isinstance(cnt, bool) or not isinstance(cnt, int) or cnt < 0:
+                raise RuntimeError(f"Invalid public contribution count at ({col}, {row}): {cnt!r}.")
+            lvl = item.get("level")
+            if isinstance(lvl, bool) or not isinstance(lvl, int) or not (0 <= lvl <= 4):
+                raise RuntimeError(f"Invalid public contribution level at ({col}, {row}): {lvl!r}.")
+            dt_s = item.get("date")
+            if not isinstance(dt_s, str) or len(dt_s) != 10:
+                raise RuntimeError(f"Invalid public calendar date at ({col}, {row}): {dt_s!r}.")
+            try:
+                date.fromisoformat(dt_s)
+            except ValueError as exc:
+                raise RuntimeError(f"Invalid ISO date at ({col}, {row}): {dt_s!r}.") from exc
+            if dt_s in seen_dates:
+                raise RuntimeError(f"Invalid public calendar: duplicate date {dt_s!r}.")
+            seen_dates.add(dt_s)
+
+
+def _sanitize_token_error(exc: Exception, token: Optional[str] = None) -> str:
+    msg = str(exc)
+    if token:
+        msg = msg.replace(token, "[REDACTED]")
+    return re.sub(r"Bearer\s+\S+", "Bearer [REDACTED]", msg, flags=re.IGNORECASE)
+
+
+def merge_web_visual_with_graphql_commits(
+    web_res: ContributionResult,
+    graphql_res: ContributionResult,
+) -> ContributionResult:
+    """
+    Overlay GraphQL commit counts onto a validated public HTML calendar by ISO date.
+
+    Preserves the public calendar's visual dates, grid coordinates, counts, levels,
+    active squares, total contributions, and brightest day identically.
+    Disables commit tracking if GraphQL commit data or date-set coverage is invalid.
+    """
+    if not getattr(graphql_res, "commit_tracking_available", False):
+        raise RuntimeError("GraphQL commit tracking is marked unavailable.")
+
+    web_dates = {item["date"] for item in web_res.grid_days.values()}
+    graphql_dates = {item["date"] for item in graphql_res.grid_days.values()}
+    if graphql_dates != web_dates:
+        raise RuntimeError(
+            f"Date-set mismatch between public calendar ({len(web_dates)} dates) "
+            f"and GraphQL calendar ({len(graphql_dates)} dates)."
+        )
+
+    commit_by_date: Dict[str, int] = {}
+    for item in graphql_res.grid_days.values():
+        dt_s = item["date"]
+        commits = item.get("commit_count")
+        if isinstance(commits, bool) or not isinstance(commits, int) or commits < 0:
+            raise RuntimeError(f"Missing or invalid GraphQL commit_count for {dt_s!r}: {commits!r}.")
+        commit_by_date[dt_s] = commits
+
+    merged_grid: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    active_days: List[Dict[str, Any]] = []
+    for coord, web_item in web_res.grid_days.items():
+        merged_item = dict(web_item)
+        merged_item["commit_count"] = commit_by_date[web_item["date"]]
+        merged_item["commit_tracking_available"] = True
+        merged_grid[coord] = merged_item
+        if merged_item["count"] > 0:
+            active_days.append(merged_item)
+
+    total = sum(d["count"] for d in merged_grid.values())
+    brightest = max(active_days, key=lambda x: x["count"]) if active_days else None
+    return ContributionResult(
+        merged_grid,
+        active_days,
+        total,
+        brightest,
+        commit_tracking_available=True,
+    )
 
 
 def fetch_contributions_synthetic(
@@ -417,30 +540,35 @@ def fetch_contributions(
     allow_synthetic: bool = False,
 ) -> ContributionResult:
     """
-    Primary fetcher dispatch:
-    1. Authenticated GraphQL query with commitContributionsByRepository
-    2. Public web fallback (marks commit tracking unavailable)
+    Hybrid contribution fetcher:
+    1. Public profile HTML calendar (sole visual source of truth, strictly validated)
+    2. Authenticated GraphQL commitCounts overlaid by ISO date (when token is available)
     3. Guarded synthetic fallback (tests only)
     """
-    auth_token = token or os.getenv("DOGGO_TOKEN") or os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
+    try:
+        web_res = fetch_contributions_web(username=username)
+        validate_public_calendar(web_res)
+    except Exception as exc:
+        print(f"[WARN] Public calendar fetch/validation failed ({type(exc).__name__}: {exc}).")
+        can_use_synthetic = allow_synthetic or (os.getenv("ALLOW_SYNTHETIC", "").lower() in ("1", "true", "yes"))
+        if not can_use_synthetic:
+            raise RuntimeError(
+                f"Failed to fetch live contribution data from GitHub public calendar for @{username}: {exc}. "
+                "Production output will not overwrite with synthetic data or switch visual sources."
+            ) from exc
+        return fetch_contributions_synthetic()
 
-    if auth_token:
-        try:
-            return fetch_contributions_graphql(username=username, token=auth_token)
-        except Exception as exc:
-            # Avoid leaking token string in error prints
-            print(f"[WARN] GraphQL fetch failed ({type(exc).__name__}: {exc}). Falling back to web endpoint...")
+    auth_token = token or os.getenv("DOGGO_TOKEN") or os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
+    if not auth_token:
+        return web_res
 
     try:
-        return fetch_contributions_web(username=username)
+        graphql_res = fetch_contributions_graphql(username=username, token=auth_token)
+        return merge_web_visual_with_graphql_commits(web_res, graphql_res)
     except Exception as exc:
-        print(f"[WARN] Web endpoint fetch failed ({type(exc).__name__}).")
-
-    can_use_synthetic = allow_synthetic or (os.getenv("ALLOW_SYNTHETIC", "").lower() in ("1", "true", "yes"))
-    if not can_use_synthetic:
-        raise RuntimeError(
-            f"Failed to fetch live contribution data from GitHub for @{username}. "
-            "Production output will not overwrite with synthetic data."
+        print(
+            "[WARN] GraphQL commit tracking unavailable "
+            f"({type(exc).__name__}: {_sanitize_token_error(exc, auth_token)}). "
+            "Preserving public visual calendar with commit tracking disabled."
         )
-
-    return fetch_contributions_synthetic()
+        return web_res
