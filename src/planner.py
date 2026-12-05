@@ -8,11 +8,16 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Set, Tuple
 
-# Layout constants
-GX, GY = 110, 122
-CELL, GAP = 12, 4
-STEP = CELL + GAP
-WEEKS = 53
+from src.layout import (
+    CELL,
+    GAP,
+    GX,
+    GY,
+    STEP,
+    WEEKS,
+    corgi_cell_pos,
+    corgi_sniff_pos,
+)
 
 
 def select_diverse_targets(active_days: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -60,8 +65,7 @@ def build_timeline(
 
     # Initial start position: col 3, row 2
     start_col, start_row = 3, 2
-    cur_x = int(GX + start_col * STEP + CELL // 2 - 16)
-    cur_y = int(GY + start_row * STEP + CELL - 20)
+    cur_x, cur_y = corgi_cell_pos(start_col, start_row)
 
     # 1. INITIAL IDLE (2 frames)
     for f in range(2):
@@ -113,9 +117,10 @@ def build_timeline(
         t = s / float(patrol_steps)
         c = start_col + (lookout_col - start_col) * t
         r = start_row + (lookout_row - start_row) * t
+        px, py = corgi_cell_pos(c, r)
         timeline.append({
-            "x": int(GX + c * STEP + CELL // 2 - 16),
-            "y": int(GY + r * STEP + CELL - 20),
+            "x": px,
+            "y": py,
             "facing_left": lookout_col < start_col,
             "state": "run",
             "frame": s % 4,
@@ -126,8 +131,7 @@ def build_timeline(
         })
 
     # 3. LOOK AROUND PAUSE at lookout
-    stop_x = int(GX + lookout_col * STEP + CELL // 2 - 16)
-    stop_y = int(GY + lookout_row * STEP + CELL - 20)
+    stop_x, stop_y = corgi_cell_pos(lookout_col, lookout_row)
     for f in range(2):
         timeline.append({
             "x": stop_x,
@@ -167,9 +171,10 @@ def build_timeline(
             t = s / float(travel_steps)
             c = prev_col + dx * t
             r = prev_row + dy * t
+            px, py = corgi_cell_pos(c, r)
             timeline.append({
-                "x": int(GX + c * STEP + CELL // 2 - 16),
-                "y": int(GY + r * STEP + CELL - 20),
+                "x": px,
+                "y": py,
                 "facing_left": facing_left,
                 "state": "run",
                 "frame": s % 4,
@@ -180,20 +185,13 @@ def build_timeline(
             })
 
         # Align dog to face the target cell
-        t_cell_x = GX + t_col * STEP
-        t_cell_y = GY + t_row * STEP
-
         sniff_facing_left = facing_left
         if t_col < 2:
             sniff_facing_left = True
         elif t_col > 50:
             sniff_facing_left = False
 
-        if sniff_facing_left:
-            sniff_x = t_cell_x + CELL + 2
-        else:
-            sniff_x = t_cell_x - 26
-        sniff_y = t_cell_y + CELL - 20
+        sniff_x, sniff_y = corgi_sniff_pos(t_col, t_row, sniff_facing_left)
 
         sniff_status = (
             f"NEW COMMIT: Sniffing fresh commit on {t_date} (+{diff})! ✦"
@@ -270,9 +268,10 @@ def build_timeline(
         mid_arc = math.sin(t * math.pi) * 2.0
         c = prev_col + dx * t
         r = min(6.0, max(0.0, prev_row + dy * t + mid_arc))
+        px, py = corgi_cell_pos(c, r)
         timeline.append({
-            "x": int(GX + c * STEP + CELL // 2 - 16),
-            "y": int(GY + r * STEP + CELL - 20),
+            "x": px,
+            "y": py,
             "facing_left": facing_left,
             "state": "run",
             "frame": s % 4,
@@ -283,9 +282,10 @@ def build_timeline(
         })
 
     # Seamless ending idle frame (matches frame 0)
+    end_x, end_y = corgi_cell_pos(start_col, start_row)
     timeline.append({
-        "x": int(GX + start_col * STEP + CELL // 2 - 16),
-        "y": int(GY + start_row * STEP + CELL - 20),
+        "x": end_x,
+        "y": end_y,
         "facing_left": False,
         "state": "idle",
         "frame": 0,

@@ -8,7 +8,7 @@ from collections import Counter
 from datetime import date, timedelta
 from typing import Any, Dict, List, Tuple
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 
 from src import renderer as R
 from src.planner import build_timeline, select_diverse_targets
@@ -250,5 +250,59 @@ def test_typical_38_square_animation_duration_and_frame_budget():
 
     total_frames = len(beats)
     total_sec = sum(b["dur"] for b in beats) / 1000.0
-    assert 350 <= total_frames <= 550
-    assert 30.0 <= total_sec <= 60.0
+    assert 400 <= total_frames <= 600
+    assert 50.0 <= total_sec <= 59.5
+
+
+def test_refined_geometry_and_github_level_colors_preserved():
+    assert (R.CELL, R.GAP, R.STEP, R.WEEKS) == (18, 4, 22, 53)
+    assert (R.W, R.H, R.SCALE) == (1280, 340, 2.0)
+    assert R.LEVELS == [(22, 27, 34), (14, 68, 41), (0, 109, 50), (38, 166, 65), (57, 211, 83)]
+
+
+def test_saved_gif_preserves_exact_level_0_to_4_rgb_colors(tmp_path):
+    # Level-1..4 active squares placed away from initial rest sprite (3, 2); (0, 0) stays level 0
+    coords = [(10, 0, 1, False), (12, 0, 3, False), (14, 0, 6, False), (16, 0, 12, False)]
+    grid, active = _make_grid_with_active(coords)
+    for lvl, coord in enumerate(((0, 0), (10, 0), (12, 0), (14, 0), (16, 0))):
+        grid[coord]["level"] = lvl
+
+    tl = build_timeline(grid, active, sum(d["count"] for d in active), active[-1])
+    out = tmp_path / "levels_fidelity.gif"
+    R.render_gif(grid, tl, sum(d["count"] for d in active), active[-1], "SamSurve", str(out))
+
+    with Image.open(out) as im:
+        im.seek(0)
+        decoded = im.convert("RGB")
+        for lvl, coord in enumerate(((0, 0), (10, 0), (12, 0), (14, 0), (16, 0))):
+            x0, y0 = R.cell_origin(*coord)
+            assert decoded.getpixel((x0 + R.CELL // 2, y0 + R.CELL // 2)) == R.LEVELS[lvl]
+
+
+def test_month_labels_never_overlap_header_or_row0_doggo_across_all_frames():
+    coords = [(c, 0, 2 + (c % 5), c in (4, 43)) for c in (0, 4, 8, 17, 26, 39, 43, 47, 52)]
+    grid, active = _make_grid_with_active(coords)
+    tl = build_timeline(grid, active, sum(d["count"] for d in active), active[-1])
+    beats = R.expand_timeline(tl)
+
+    probe_draw = ImageDraw.Draw(Image.new("RGB", (R.W, R.H)))
+    sub_bbox = probe_draw.textbbox((94, 48), "@SamSurve · 265 contributions in the last year", font=R.get_font(13))
+    month_font = R.get_font(11)
+    labels = R.compute_month_labels(grid, font=month_font)
+    assert labels
+
+    label_boxes = [
+        probe_draw.textbbox((R.GX + col * R.STEP, R.MONTH_LABEL_Y), lbl, font=month_font)
+        for col, lbl in labels
+    ]
+    for box in label_boxes:
+        assert box[1] > sub_bbox[3], f"Month label {box} overlaps header subtitle {sub_bbox}"
+
+    max_label_bottom = max(box[3] for box in label_boxes)
+    for idx, b in enumerate(beats):
+        _sx, sy = R.sprite_origin(b)
+        alpha_box = R.render_corgi_frame(b["state"], b["frame"], b["facing_left"]).getchannel("A").getbbox()
+        top_screen_y = sy + alpha_box[1] * R.SCALE
+        assert top_screen_y > max_label_bottom, (
+            f"Frame {idx} ({b['state']}) sprite top {top_screen_y} overlaps month label bottom {max_label_bottom}"
+        )

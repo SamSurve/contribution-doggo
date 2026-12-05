@@ -18,29 +18,39 @@ from typing import Any, Dict, List, Set, Tuple
 from PIL import Image, ImageDraw, ImageFont
 
 from src.corgi import BASELINE_Y, CENTER_X, PALETTE as SPRITE_PALETTE, get_anchors, render_corgi_frame
+from src.layout import (
+    CARD_MARGIN,
+    CELL,
+    GAP,
+    GUTTER_LEFT,
+    GX,
+    GY,
+    H,
+    SCALE,
+    SPR_H,
+    SPR_W,
+    STEP,
+    W,
+    WEEKS,
+    cell_origin,
+)
 
-# Layout & Dimensions (must stay in sync with planner constants)
-W, H = 1100, 340
-GX, GY = 110, 122
-CELL, GAP = 12, 4
-STEP = CELL + GAP
-WEEKS = 53
-SCALE = 1.5                     # sprite upscale (nearest-neighbour)
-SPR_W, SPR_H = round(32 * SCALE), round(22 * SCALE)
-
-# Palette
-BG = (8, 11, 16)
+# Palette (GitHub contribution levels preserved identically)
+BG = (6, 9, 14)
 PANEL = (13, 17, 23)
-BORDER = (33, 40, 50)
-TEXT = (230, 237, 243)
-MUTED = (125, 133, 144)
-FAINT = (72, 80, 92)
-GOLD = (240, 190, 90)
+BORDER = (30, 37, 46)
+EMPTY_BORDER = (36, 44, 56)
+FOOTER_RULE = (24, 30, 40)
+TEXT = (240, 246, 252)
+MUTED = (145, 152, 161)
+FAINT = (110, 118, 129)
+GOLD = (248, 200, 96)
 LEVELS = [(22, 27, 34), (14, 68, 41), (0, 109, 50), (38, 166, 65), (57, 211, 83)]
 GREEN_LEVELS = LEVELS           # backwards-compatible alias
-PAW_COLOR = (255, 236, 190, 235)
+PAW_COLOR = (255, 238, 196, 240)
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+MONTH_LABEL_Y = GY - 42           # 76: clears 13px subtitle (y<=64) and row-0 2x ears (y>=93)
 
 
 def get_font(size: int, bold: bool = False) -> ImageFont.ImageFont:
@@ -48,12 +58,18 @@ def get_font(size: int, bold: bool = False) -> ImageFont.ImageFont:
     return ImageFont.load_default(size=size)
 
 
-def cell_origin(col: int, row: int) -> Tuple[int, int]:
-    return GX + col * STEP, GY + row * STEP
-
-
 def draw_pawprint(d: ImageDraw.ImageDraw, cx: int, cy: int, color=PAW_COLOR) -> None:
-    """Crisp pawprint centred at (cx, cy); spans cx-3..cx+3 / cy-3..cy+2 (fits a 12px cell)."""
+    """Crisp pixel-art pawprint centred at (cx, cy); fits inside an 18px cell (or 12px fallback)."""
+    if CELL >= 16:
+        # 11x9 pawprint: 7x5 notched pad + four 2x2 toe beans
+        d.rectangle([cx - 2, cy, cx + 2, cy + 3], fill=color)
+        d.rectangle([cx - 3, cy + 1, cx + 3, cy + 3], fill=color)
+        d.rectangle([cx - 2, cy + 4, cx - 1, cy + 4], fill=color)
+        d.rectangle([cx + 1, cy + 4, cx + 2, cy + 4], fill=color)
+        for tx, ty in ((cx - 5, cy - 2), (cx - 2, cy - 4), (cx + 1, cy - 4), (cx + 4, cy - 2)):
+            d.rectangle([tx, ty, tx + 1, ty + 1], fill=color)
+        return
+
     d.rectangle([cx - 2, cy, cx + 1, cy + 2], fill=color)
     for px, py in ((cx - 3, cy - 2), (cx + 3, cy - 2)):
         d.rectangle([px, py, px, py + 1], fill=color)
@@ -113,7 +129,7 @@ def compute_month_labels(
     if not grid_days:
         return []
 
-    label_font = font or get_font(10)
+    label_font = font or get_font(11)
     date_to_col: Dict[date, int] = {}
     week_sunday_to_col: Dict[date, int] = {}
     months_present: Set[Tuple[int, int]] = set()
@@ -156,7 +172,7 @@ def compute_month_labels(
     for col, _first_day, label in candidates:
         x = GX + col * STEP
         width = float(label_font.getlength(label))
-        if x + width > grid_right:
+        if x + max(width, float(STEP)) > grid_right:
             continue
         if placed and x < prev_end_x + min_gap:
             continue
@@ -166,50 +182,50 @@ def compute_month_labels(
     return placed
 
 
-MAX_LOOP_MS = 58000
+MAX_LOOP_MS = 59000
 
 
 def _visit_budget(n_visits: int) -> Dict[str, Any]:
-    """Return dynamic frame/duration budget parameters based on active visit count."""
+    """Return dynamic frame/duration budget parameters (all durations multiples of 10ms)."""
     if n_visits == 0:
         return {
             "intro_rest": 6, "intro_idle": 4, "look": 6, "outro_idle": 4, "outro_rest": 4,
-            "rest_dur": 200, "idle_dur": 140, "look_dur": 160, "end_dur": 380,
-            "ord_sniff": (0, 7), "ord_paw": (1, 2, 3, 5), "ord_happy": (0, 1),
-            "new_sniff": (0, 1, 2, 7), "new_paw": (0, 1, 2, 3, 4, 5), "new_happy": (0, 1, 2, 3),
-            "run_dur": 80, "walk_dur": 95, "sniff_dur": 105, "paw_dur": 100, "touch_dur": 170, "happy_dur": 105,
+            "rest_dur": 220, "idle_dur": 160, "look_dur": 180, "end_dur": 400,
+            "ord_sniff": (0, 1, 7), "ord_paw": (0, 1, 2, 3, 5), "ord_happy": (0, 1),
+            "new_sniff": (0, 1, 2, 3, 7), "new_paw": (0, 1, 2, 3, 4, 5), "new_happy": (0, 1, 2, 3, 0, 1),
+            "run_dur": 90, "walk_dur": 110, "sniff_dur": 120, "paw_dur": 100, "touch_dur": 220, "happy_dur": 110,
         }
     if n_visits <= 15:
         return {
             "intro_rest": 6, "intro_idle": 3, "look": 6, "outro_idle": 3, "outro_rest": 5,
-            "rest_dur": 200, "idle_dur": 130, "look_dur": 150, "end_dur": 360,
-            "ord_sniff": (0, 7), "ord_paw": (0, 1, 2, 3, 5), "ord_happy": (0, 1),
-            "new_sniff": (0, 1, 2, 7), "new_paw": (0, 1, 2, 3, 4, 5), "new_happy": (0, 1, 2, 3),
-            "run_dur": 75, "walk_dur": 90, "sniff_dur": 105, "paw_dur": 100, "touch_dur": 175, "happy_dur": 105,
+            "rest_dur": 220, "idle_dur": 150, "look_dur": 170, "end_dur": 380,
+            "ord_sniff": (0, 1, 7), "ord_paw": (0, 1, 2, 3, 5), "ord_happy": (0, 1),
+            "new_sniff": (0, 1, 2, 3, 7), "new_paw": (0, 1, 2, 3, 4, 5), "new_happy": (0, 1, 2, 3, 0, 1),
+            "run_dur": 90, "walk_dur": 110, "sniff_dur": 120, "paw_dur": 100, "touch_dur": 220, "happy_dur": 120,
         }
     if n_visits <= 65:
         return {
             "intro_rest": 4, "intro_idle": 2, "look": 4, "outro_idle": 2, "outro_rest": 5,
-            "rest_dur": 170, "idle_dur": 120, "look_dur": 135, "end_dur": 320,
-            "ord_sniff": (0, 7), "ord_paw": (0, 1, 2, 3, 5), "ord_happy": (0, 1),
-            "new_sniff": (0, 1, 2, 7), "new_paw": (0, 1, 2, 3, 4, 5), "new_happy": (0, 1, 2, 3),
-            "run_dur": 75, "walk_dur": 88, "sniff_dur": 98, "paw_dur": 92, "touch_dur": 165, "happy_dur": 98,
+            "rest_dur": 200, "idle_dur": 140, "look_dur": 160, "end_dur": 360,
+            "ord_sniff": (0, 1, 7), "ord_paw": (0, 1, 2, 3, 5), "ord_happy": (0, 1),
+            "new_sniff": (0, 1, 2, 3, 7), "new_paw": (0, 1, 2, 3, 4, 5), "new_happy": (0, 1, 2, 3, 0, 1),
+            "run_dur": 90, "walk_dur": 110, "sniff_dur": 110, "paw_dur": 90, "touch_dur": 220, "happy_dur": 110,
         }
     if n_visits <= 90:
         return {
             "intro_rest": 4, "intro_idle": 2, "look": 3, "outro_idle": 2, "outro_rest": 4,
-            "rest_dur": 150, "idle_dur": 110, "look_dur": 120, "end_dur": 280,
+            "rest_dur": 160, "idle_dur": 120, "look_dur": 140, "end_dur": 300,
             "ord_sniff": (0, 7), "ord_paw": (1, 3, 5), "ord_happy": (1,),
-            "new_sniff": (0, 2, 7), "new_paw": (0, 1, 2, 3, 4, 5), "new_happy": (0, 1, 3),
-            "run_dur": 65, "walk_dur": 75, "sniff_dur": 80, "paw_dur": 75, "touch_dur": 135, "happy_dur": 80,
+            "new_sniff": (0, 2, 7), "new_paw": (0, 1, 2, 3, 4, 5), "new_happy": (0, 1, 2, 3),
+            "run_dur": 80, "walk_dur": 90, "sniff_dur": 90, "paw_dur": 80, "touch_dur": 150, "happy_dur": 90,
         }
     # Dense calendar (> 90 active days): reduce dwell time while visiting every single active cell
     return {
         "intro_rest": 3, "intro_idle": 1, "look": 2, "outro_idle": 1, "outro_rest": 4,
-        "rest_dur": 120, "idle_dur": 90, "look_dur": 100, "end_dur": 220,
+        "rest_dur": 130, "idle_dur": 100, "look_dur": 110, "end_dur": 240,
         "ord_sniff": (7,), "ord_paw": (2, 3), "ord_happy": (),
         "new_sniff": (0, 2, 7), "new_paw": (1, 2, 3, 5), "new_happy": (0, 1),
-        "run_dur": 55, "walk_dur": 60, "sniff_dur": 65, "paw_dur": 60, "touch_dur": 105, "happy_dur": 75,
+        "run_dur": 60, "walk_dur": 70, "sniff_dur": 70, "paw_dur": 70, "touch_dur": 110, "happy_dur": 80,
     }
 
 
@@ -298,15 +314,15 @@ def expand_timeline(timeline: List[Dict[str, Any]], target_aligned: bool = True)
                 for idx, fr in enumerate(frames):
                     lerp = 1.0 if idx == m - 1 else (idx + 1) / float(m)
                     px = round(last_pos[0] + (x - last_pos[0]) * lerp)
+                    dur = budget["sniff_dur"] + (20 if is_new else 0) + (20 if idx == m - 1 else 0)
                     out.append(beat(first, x=px, y=y, state="sniff", frame=fr,
-                                    dur=budget["sniff_dur"] + (15 if is_new else 0),
-                                    sparkle=True, age=idx))
+                                    dur=dur, sparkle=True, age=idx))
             elif st == "paw_touch":
                 frames = budget["new_paw"] if is_new else budget["ord_paw"]
                 for idx, fr in enumerate(frames):
                     dur = budget["touch_dur"] if fr == 3 else budget["paw_dur"]
                     if is_new:
-                        dur += 15
+                        dur += 20
                     b = beat(first, x=x, y=y, state="paw_touch", frame=fr, dur=dur,
                              sparkle=True, age=4 + idx)
                     if tgt:
@@ -351,6 +367,40 @@ def _paw_layer(paws: Set[Tuple[int, int]], alpha: float, stamp_age: Dict[Tuple[i
     return layer
 
 
+def _build_shared_palette(must: List[Tuple[int, int, int]], counts: Counter) -> Image.Image:
+    """Build a <=255-color palette that preserves every critical RGB color exactly under quantize()."""
+    reserved = list(dict.fromkeys(must))
+    extras = [
+        c for c, _ in counts.most_common()
+        if c not in reserved and all(max(abs(a - b) for a, b in zip(c, m)) > 8 for m in reserved)
+    ]
+    colors = (reserved + extras)[:255]
+
+    probe = Image.new("RGB", (len(reserved), 1))
+    for i, c in enumerate(reserved):
+        probe.putpixel((i, 0), c)
+
+    def _make_pal(pal_colors: List[Tuple[int, int, int]]) -> Image.Image:
+        p = Image.new("P", (1, 1))
+        p.putpalette([v for c in pal_colors for v in c] + [0] * (768 - 3 * len(pal_colors)))
+        return p
+
+    pal = _make_pal(colors)
+    q = probe.quantize(palette=pal, dither=Image.Dither.NONE).convert("RGB")
+    mapped = [q.getpixel((i, 0)) for i in range(len(reserved))]
+    bad = [r for r, m in zip(reserved, mapped) if r != m]
+    if bad:
+        colors = reserved + [
+            c for c in colors[len(reserved):]
+            if all(max(abs(a - b) for a, b in zip(c, bcol)) > 20 for bcol in bad)
+        ]
+        pal = _make_pal(colors)
+        q = probe.quantize(palette=pal, dither=Image.Dither.NONE).convert("RGB")
+        if any(r != q.getpixel((i, 0)) for i, r in enumerate(reserved)):
+            pal = _make_pal(reserved)
+    return pal
+
+
 def render_gif(
     grid_days: Dict[Tuple[int, int], Dict[str, Any]],
     timeline: List[Dict[str, Any]],
@@ -360,36 +410,57 @@ def render_gif(
     output_path: str = "dist/contribution-doggo.gif",
 ) -> None:
     t0 = time.time()
-    f_title, f_sub, f_small = get_font(17), get_font(12), get_font(10)
+    f_title, f_sub, f_small = get_font(18), get_font(13), get_font(11)
 
     # ---- static base card (includes the whole grid; only effects change per frame)
     base = Image.new("RGBA", (W, H), BG)
     d = ImageDraw.Draw(base)
-    d.rounded_rectangle([14, 12, W - 15, H - 13], radius=14, fill=PANEL, outline=BORDER, width=1)
-    icon = render_corgi_frame("idle", 0)
-    base.paste(icon, (38, 24), icon)
-    d.text((80, 24), "Contribution Doggo", fill=TEXT, font=f_title)
-    d.text((80, 48), f"@{username}  ·  {total_commits:,} contributions in the last year", fill=MUTED, font=f_sub)
+    d.rounded_rectangle(
+        [CARD_MARGIN, CARD_MARGIN, W - CARD_MARGIN - 1, H - CARD_MARGIN - 1],
+        radius=14,
+        fill=PANEL,
+        outline=BORDER,
+        width=1,
+    )
+    icon_raw = render_corgi_frame("idle", 0)
+    icon = icon_raw.resize((48, 33), Image.NEAREST)
+    base.paste(icon, (GUTTER_LEFT, 24), icon)
+    d.text((94, 24), "Contribution Doggo", fill=TEXT, font=f_title)
+    d.text((94, 48), f"@{username}  ·  {total_commits:,} contributions in the last year", fill=MUTED, font=f_sub)
     if peak_day:
         s = f"Best day  {peak_day['count']} on {peak_day['date']}"
-        d.text((W - 38 - d.textlength(s, font=f_sub), 34), s, fill=MUTED, font=f_sub)
+        d.text((W - GUTTER_LEFT - d.textlength(s, font=f_sub), 34), s, fill=MUTED, font=f_sub)
 
     for col, label in compute_month_labels(grid_days, font=f_small):
-        d.text((GX + col * STEP, GY - 17), label, fill=FAINT, font=f_small)
+        d.text((GX + col * STEP, MONTH_LABEL_Y), label, fill=FAINT, font=f_small)
     for r, name in ((1, "Mon"), (3, "Wed"), (5, "Fri")):
-        d.text((GX - 34, GY + r * STEP + 1), name, fill=FAINT, font=f_small)
+        d.text((GUTTER_LEFT, GY + r * STEP + 3), name, fill=FAINT, font=f_small)
     for col in range(WEEKS):
         for row in range(7):
             info = grid_days.get((col, row))
             lvl = info["level"] if info else 0
             x0, y0 = cell_origin(col, row)
-            d.rounded_rectangle([x0, y0, x0 + CELL - 1, y0 + CELL - 1], radius=2, fill=LEVELS[lvl])
+            d.rounded_rectangle(
+                [x0, y0, x0 + CELL - 1, y0 + CELL - 1],
+                radius=3,
+                fill=LEVELS[lvl],
+                outline=EMPTY_BORDER if lvl == 0 else None,
+                width=1 if lvl == 0 else 0,
+            )
 
-    lx, ly = W - 214, H - 40
-    d.text((lx - 32, ly - 1), "Less", fill=FAINT, font=f_small)
+    # Footer divider + Legend
+    d.line([GUTTER_LEFT, H - 56, W - GUTTER_LEFT, H - 56], fill=FOOTER_RULE, width=1)
+    lx, ly = W - GUTTER_LEFT - 144, H - 41
+    d.text((lx - 34, ly), "Less", fill=FAINT, font=f_small)
     for i, c in enumerate(LEVELS):
-        d.rounded_rectangle([lx + i * 15, ly, lx + i * 15 + 10, ly + 10], radius=2, fill=c)
-    d.text((lx + 5 * 15 + 4, ly - 1), "More", fill=FAINT, font=f_small)
+        d.rounded_rectangle(
+            [lx + i * 17, ly, lx + i * 17 + 12, ly + 12],
+            radius=2,
+            fill=c,
+            outline=EMPTY_BORDER if i == 0 else None,
+            width=1 if i == 0 else 0,
+        )
+    d.text((lx + 5 * 17 + 4, ly), "More", fill=FAINT, font=f_small)
 
     # ---- expand + render
     beats = expand_timeline(timeline)
@@ -454,18 +525,20 @@ def render_gif(
         spr = sprites[key]
         sx, sy = sprite_origin(b)
         sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        ImageDraw.Draw(sh).ellipse([sx + 6, sy + SPR_H - 4, sx + SPR_W - 6, sy + SPR_H + 2], fill=(0, 0, 0, 70))
+        ImageDraw.Draw(sh).ellipse([sx + 10, sy + SPR_H - 5, sx + SPR_W - 10, sy + SPR_H + 3], fill=(0, 0, 0, 75))
         fr = Image.alpha_composite(fr, sh)
         fr.alpha_composite(spr, (sx, sy)) if 0 <= sx <= W - SPR_W and 0 <= sy <= H - SPR_H else fr.paste(spr, (sx, sy), spr)
 
         # status line
         dd = ImageDraw.Draw(fr)
         pulse = 1 if b["state"] == "rest" else (idx // 3) % 2
-        dd.ellipse([38, H - 38, 44, H - 32], fill=(63, 185, 80) if pulse else (46, 140, 62))
-        dd.text((54, H - 41), _short_status(b["status"]), fill=MUTED, font=f_sub)
+        dot_fill = (63, 185, 80) if pulse else (46, 140, 62)
+        dd.ellipse([GUTTER_LEFT - 2, H - 41, GUTTER_LEFT + 8, H - 31], outline=(38, 166, 65) if pulse else BORDER, width=1)
+        dd.ellipse([GUTTER_LEFT, H - 39, GUTTER_LEFT + 6, H - 33], fill=dot_fill)
+        dd.text((GUTTER_LEFT + 16, H - 43), _short_status(b["status"]), fill=TEXT if b["state"] != "rest" else MUTED, font=f_sub)
         if b["state"] == "rest":                          # tiny pixel "z"
             zk = b["frame"] % 4
-            zx, zy = sx + 40 + zk * 2, sy - 2 - zk * 2
+            zx, zy = sx + SPR_W - 8 + zk * 2, sy - 2 - zk * 2
             for (px, py) in ((0, 0), (1, 0), (2, 0), (2, 1), (1, 2), (0, 3), (0, 4), (1, 4), (2, 4)):
                 dd.rectangle([zx + px * 2, zy + py * 2, zx + px * 2 + 1, zy + py * 2 + 1], fill=FAINT if zk % 2 == 0 else MUTED)
 
@@ -475,16 +548,10 @@ def render_gif(
         counts.update({c: n for n, c in rgb.getcolors(W * H)})
 
     # ---- one shared palette for every frame (no flicker, crisp pixels, no dithering)
-    must = [tuple(v[:3]) for v in SPRITE_PALETTE.values() if v[3]] + LEVELS + [BG, PANEL, BORDER, TEXT, MUTED, FAINT, GOLD]
-    colors = list(dict.fromkeys(must))
-    for c, _ in counts.most_common():
-        if len(colors) >= 255:
-            break
-        if c not in colors:
-            colors.append(c)
-    pal = Image.new("P", (1, 1))
-    flat = [v for c in colors for v in c] + [0] * (768 - 3 * len(colors))
-    pal.putpalette(flat)
+    must = [tuple(v[:3]) for v in SPRITE_PALETTE.values() if v[3]] + LEVELS + [
+        BG, PANEL, BORDER, EMPTY_BORDER, FOOTER_RULE, TEXT, MUTED, FAINT, GOLD
+    ]
+    pal = _build_shared_palette(must, counts)
     frames = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in rgb_frames]
 
     out_file = Path(output_path)

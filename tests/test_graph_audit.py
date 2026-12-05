@@ -160,7 +160,7 @@ def test_month_labels_closely_spaced_never_overlap_or_shift_columns():
     assert labels == [(0, "Dec"), (2, "Apr"), (6, "Jun")]
 
     # Verify non-overlapping horizontal bounding boxes for every returned label
-    font = R.get_font(10)
+    font = R.get_font(11)
     prev_right = -float("inf")
     for col, label in labels:
         x = R.GX + col * R.STEP
@@ -171,9 +171,9 @@ def test_month_labels_closely_spaced_never_overlap_or_shift_columns():
 
 def test_renderer_preserves_grid_layout_and_renders_clean_header(tmp_path):
     grid = _build_calendar_range(date(2025, 11, 30), date(2026, 12, 5))
-    # Verify grid constants unchanged
-    assert (R.W, R.H) == (1100, 340)
-    assert (R.GX, R.GY, R.CELL, R.GAP, R.STEP, R.WEEKS) == (110, 122, 12, 4, 16, 53)
+    # Verify centralized geometry constants
+    assert (R.W, R.H) == (1280, 340)
+    assert (R.GX, R.GY, R.CELL, R.GAP, R.STEP, R.WEEKS) == (76, 118, 18, 4, 22, 53)
 
     out_gif = tmp_path / "m1_check.gif"
     active = [v for v in grid.values() if v["count"] > 0]
