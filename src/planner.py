@@ -8,86 +8,46 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Set, Tuple
 
-# Layout constants
-GX, GY = 110, 122
-CELL, GAP = 12, 4
-STEP = CELL + GAP
-WEEKS = 53
+from src.layout import (
+    CELL,
+    GAP,
+    GX,
+    GY,
+    STEP,
+    WEEKS,
+    corgi_cell_pos,
+    corgi_sniff_pos,
+)
 
 
 def select_diverse_targets(active_days: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
-    Selects target squares for Doggo's patrol.
-    Priority Rules:
-    1. Newly detected commit dates are top-priority destinations.
-       If several dates receive new commits, Doggo visits all selected new-commit targets
-       before ordinary historical exploration (up to 4 new commit dates).
-    2. If fewer than 3 new commit dates exist, supplements with key historical landmarks
-       (peak day, diverse-row day, recent active day).
-    3. If no new commits exist, performs standard diverse historical exploration.
+    Returns every active contribution square in chronological sweep order.
+
+    Rules:
+    - If active_days is empty, returns [] (never invents synthetic targets).
+    - Visits every unique active (col, row) contribution cell (issues, PRs, commits, etc.).
+    - No arbitrary 4-target cap and no truncation of newly detected commit dates.
+    - Deduplicates repeated grid coordinates while preserving new-commit flags.
     """
     if not active_days:
-        return [
-            {"date": "2026-06-01", "col": 20, "row": 2, "count": 1, "level": 1},
-            {"date": "2026-09-01", "col": 35, "row": 4, "count": 3, "level": 2},
-            {"date": "2026-10-25", "col": 48, "row": 5, "count": 5, "level": 3},
-        ]
+        return []
 
-    by_date = sorted(active_days, key=lambda x: x["date"])
-    peak = max(active_days, key=lambda x: x["count"])
-    latest = by_date[-1]
+    deduped: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    for item in active_days:
+        key = (int(item["col"]), int(item["row"]))
+        if key not in deduped:
+            deduped[key] = dict(item)
+            continue
+        existing = deduped[key]
+        if item.get("is_new") and not existing.get("is_new"):
+            existing["is_new"] = True
+        if item.get("new_commits_diff", 0) > existing.get("new_commits_diff", 0):
+            existing["new_commits_diff"] = item["new_commits_diff"]
+        if item.get("count", 0) > existing.get("count", 0):
+            existing["count"] = item["count"]
 
-    # Check for newly detected commits
-    new_commits = [d for d in active_days if d.get("is_new")]
-
-    if new_commits:
-        # Sort new commits chronologically so movement between them flows cleanly
-        new_commits.sort(key=lambda x: (x["col"], x["row"]))
-        # Select up to 4 new commit dates to maintain ideal animation length
-        selected_new = new_commits[:4]
-        targets: List[Dict[str, Any]] = list(selected_new)
-
-        # Supplement with historical landmarks if under target capacity
-        if len(targets) < 3:
-            # Check peak day
-            if not any(t["col"] == peak["col"] and t["row"] == peak["row"] for t in targets):
-                targets.append(peak)
-
-        if len(targets) < 3:
-            # Check diverse row
-            diff_row_candidates = [
-                d for d in active_days
-                if not any(t["col"] == d["col"] and t["row"] == d["row"] for t in targets)
-                and abs(d["row"] - targets[0]["row"]) >= 2
-            ]
-            if diff_row_candidates:
-                targets.append(max(diff_row_candidates, key=lambda x: x["count"]))
-
-        return targets
-
-    # Standard historical exploration (no new commits detected)
-    diff_row_candidates = [
-        d for d in active_days
-        if abs(d["row"] - peak["row"]) >= 2 and d["col"] != peak["col"]
-    ]
-    diff_row = max(diff_row_candidates, key=lambda x: x["count"]) if diff_row_candidates else None
-    earlier = by_date[0] if (by_date[0]["col"] != peak["col"] or by_date[0]["row"] != peak["row"]) else None
-
-    pool = [c for c in [earlier, peak, diff_row, latest] if c is not None]
-    unique_targets: List[Dict[str, Any]] = []
-    for item in pool:
-        if not any(t["col"] == item["col"] and t["row"] == item["row"] for t in unique_targets):
-            unique_targets.append(item)
-
-    if len(unique_targets) < 3:
-        for act in sorted(active_days, key=lambda x: x["count"], reverse=True):
-            if not any(t["col"] == act["col"] and t["row"] == act["row"] for t in unique_targets):
-                unique_targets.append(act)
-                if len(unique_targets) == 3:
-                    break
-
-    unique_targets.sort(key=lambda x: (x["col"], x["row"]))
-    return unique_targets
+    return sorted(deduped.values(), key=lambda d: (d["date"], d["col"], d["row"]))
 
 
 def build_timeline(
@@ -105,8 +65,7 @@ def build_timeline(
 
     # Initial start position: col 3, row 2
     start_col, start_row = 3, 2
-    cur_x = int(GX + start_col * STEP + CELL // 2 - 16)
-    cur_y = int(GY + start_row * STEP + CELL - 20)
+    cur_x, cur_y = corgi_cell_pos(start_col, start_row)
 
     # 1. INITIAL IDLE (2 frames)
     for f in range(2):
@@ -122,26 +81,57 @@ def build_timeline(
             "sparkle": False,
         })
 
-    # 2. PATROL TO MIDWAY (col 3 -> col 18, 7 frames)
-    for s in range(1, 8):
-        t = s / 7.0
-        c = start_col + (18 - start_col) * t
-        r = start_row + (1 - start_row) * t
+    # Empty calendar: natural idle/rest/look-around loop without inventing any targets
+    if not targets:
+        for f in range(2):
+            timeline.append({
+                "x": cur_x,
+                "y": cur_y,
+                "facing_left": False,
+                "state": "look_around",
+                "frame": f,
+                "status": "IDLE: Calendar quiet · resting on patrol.",
+                "target": None,
+                "paws": set(visited_paws),
+                "sparkle": False,
+            })
         timeline.append({
-            "x": int(GX + c * STEP + CELL // 2 - 16),
-            "y": int(GY + r * STEP + CELL - 20),
+            "x": cur_x,
+            "y": cur_y,
             "facing_left": False,
+            "state": "idle",
+            "frame": 0,
+            "status": "PATROL: Starting daily inspection of @SamSurve calendar...",
+            "target": None,
+            "paws": set(visited_paws),
+            "sparkle": False,
+        })
+        return timeline
+
+    # 2. PATROL TO LOOKOUT (skip unnecessary col 18 detour if early squares exist)
+    first_col = targets[0]["col"]
+    lookout_col = 18 if first_col >= 16 else max(4, min(8, first_col + 2))
+    lookout_row = 1
+    patrol_steps = 5 if lookout_col >= 16 else 3
+    for s in range(1, patrol_steps + 1):
+        t = s / float(patrol_steps)
+        c = start_col + (lookout_col - start_col) * t
+        r = start_row + (lookout_row - start_row) * t
+        px, py = corgi_cell_pos(c, r)
+        timeline.append({
+            "x": px,
+            "y": py,
+            "facing_left": lookout_col < start_col,
             "state": "run",
             "frame": s % 4,
-            "status": "PATROL: Inspecting early year contributions...",
+            "status": "PATROL: Inspecting contribution calendar...",
             "target": None,
             "paws": set(visited_paws),
             "sparkle": False,
         })
 
-    # 3. LOOK AROUND PAUSE at col 18 (2 frames)
-    stop_x = int(GX + 18 * STEP + CELL // 2 - 16)
-    stop_y = int(GY + 1 * STEP + CELL - 20)
+    # 3. LOOK AROUND PAUSE at lookout
+    stop_x, stop_y = corgi_cell_pos(lookout_col, lookout_row)
     for f in range(2):
         timeline.append({
             "x": stop_x,
@@ -149,14 +139,14 @@ def build_timeline(
             "facing_left": False,
             "state": "look_around",
             "frame": f,
-            "status": "SEARCH: Scent of active commits detected ahead! ✦",
+            "status": f"SEARCH: {len(targets)} active contribution squares ahead! ✦",
             "target": None,
             "paws": set(visited_paws),
             "sparkle": False,
         })
 
-    # 4. EXPLORATION OF TARGETS
-    prev_col, prev_row = 18, 1
+    # 4. EXPLORATION OF EVERY TARGET
+    prev_col, prev_row = lookout_col, lookout_row
     for target in targets:
         t_col, t_row = target["col"], target["row"]
         t_date = target["date"]
@@ -165,7 +155,7 @@ def build_timeline(
         dx = t_col - prev_col
         dy = t_row - prev_row
         dist = math.hypot(dx, dy)
-        travel_steps = max(5, min(10, int(dist * 0.5) + 3))
+        travel_steps = 1 if dist <= 1.5 else max(2, min(8, int(dist * 0.4) + 1))
         facing_left = (t_col < prev_col)
 
         is_new = target.get("is_new", False)
@@ -181,9 +171,10 @@ def build_timeline(
             t = s / float(travel_steps)
             c = prev_col + dx * t
             r = prev_row + dy * t
+            px, py = corgi_cell_pos(c, r)
             timeline.append({
-                "x": int(GX + c * STEP + CELL // 2 - 16),
-                "y": int(GY + r * STEP + CELL - 20),
+                "x": px,
+                "y": py,
                 "facing_left": facing_left,
                 "state": "run",
                 "frame": s % 4,
@@ -194,20 +185,13 @@ def build_timeline(
             })
 
         # Align dog to face the target cell
-        t_cell_x = GX + t_col * STEP
-        t_cell_y = GY + t_row * STEP
-
         sniff_facing_left = facing_left
         if t_col < 2:
             sniff_facing_left = True
         elif t_col > 50:
             sniff_facing_left = False
 
-        if sniff_facing_left:
-            sniff_x = t_cell_x + CELL + 2
-        else:
-            sniff_x = t_cell_x - 26
-        sniff_y = t_cell_y + CELL - 20
+        sniff_x, sniff_y = corgi_sniff_pos(t_col, t_row, sniff_facing_left)
 
         sniff_status = (
             f"NEW COMMIT: Sniffing fresh commit on {t_date} (+{diff})! ✦"
@@ -225,8 +209,8 @@ def build_timeline(
             else f"APPROVED: Verified {t_date}! Pawprint stamped."
         )
 
-        # Sniff (3 frames)
-        for sf in range(3):
+        # Sniff
+        for sf in range(3 if is_new else 2):
             timeline.append({
                 "x": sniff_x,
                 "y": sniff_y,
@@ -239,7 +223,7 @@ def build_timeline(
                 "sparkle": True,
             })
 
-        # Paw touch (2 frames)
+        # Paw touch
         for pf in range(2):
             timeline.append({
                 "x": sniff_x,
@@ -256,8 +240,8 @@ def build_timeline(
         # Pawprint stamped
         visited_paws.add((t_col, t_row))
 
-        # Happy tail wag (3 frames)
-        for hf in range(3):
+        # Happy tail wag
+        for hf in range(3 if is_new else 1):
             timeline.append({
                 "x": sniff_x,
                 "y": sniff_y,
@@ -267,7 +251,7 @@ def build_timeline(
                 "status": stamp_status,
                 "target": target,
                 "paws": set(visited_paws),
-                "sparkle": False,
+                "sparkle": bool(is_new),
             })
 
         prev_col, prev_row = t_col, t_row
@@ -276,7 +260,7 @@ def build_timeline(
     dx = start_col - prev_col
     dy = start_row - prev_row
     dist = math.hypot(dx, dy)
-    ret_steps = max(7, min(12, int(dist * 0.4) + 4))
+    ret_steps = max(5, min(10, int(dist * 0.35) + 3))
     facing_left = (start_col < prev_col)
 
     for s in range(1, ret_steps + 1):
@@ -284,9 +268,10 @@ def build_timeline(
         mid_arc = math.sin(t * math.pi) * 2.0
         c = prev_col + dx * t
         r = min(6.0, max(0.0, prev_row + dy * t + mid_arc))
+        px, py = corgi_cell_pos(c, r)
         timeline.append({
-            "x": int(GX + c * STEP + CELL // 2 - 16),
-            "y": int(GY + r * STEP + CELL - 20),
+            "x": px,
+            "y": py,
             "facing_left": facing_left,
             "state": "run",
             "frame": s % 4,
@@ -297,9 +282,10 @@ def build_timeline(
         })
 
     # Seamless ending idle frame (matches frame 0)
+    end_x, end_y = corgi_cell_pos(start_col, start_row)
     timeline.append({
-        "x": int(GX + start_col * STEP + CELL // 2 - 16),
-        "y": int(GY + start_row * STEP + CELL - 20),
+        "x": end_x,
+        "y": end_y,
         "facing_left": False,
         "state": "idle",
         "frame": 0,

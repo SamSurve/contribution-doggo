@@ -1,6 +1,7 @@
 """
 Tests for pathfinding, target selection, and timeline generation.
 """
+from src.layout import H, W
 from src.planner import build_timeline, select_diverse_targets, WEEKS, GX, GY, STEP, CELL
 
 
@@ -44,10 +45,9 @@ def test_grid_boundaries():
     ]
     timeline = build_timeline({}, sample_active, 50, sample_active[0])
     for idx, f in enumerate(timeline):
-        # Canvas is W=1100, H=340
-        # Card inner area is approx x: 20 to 1080, y: 20 to 320
-        assert 20 <= f["x"] <= 1060, f"Frame {idx} X out of bounds: {f['x']}"
-        assert 60 <= f["y"] <= 280, f"Frame {idx} Y out of bounds: {f['y']}"
+        # Keep coordinates safely inside the centralized W x H card
+        assert 20 <= f["x"] <= W - 40, f"Frame {idx} X out of bounds: {f['x']}"
+        assert 60 <= f["y"] <= H - 60, f"Frame {idx} Y out of bounds: {f['y']}"
 
 
 def test_state_transitions():
