@@ -5,10 +5,11 @@ on:
   schedule:
     - cron: "23 */6 * * *"
   push:
-    branches: [main, "integration/**"]
+    branches: [main, "integration/**", "fix/**"]
     paths:
       - "doggo.py"
       - "src/**"
+      - "scripts/**"
       - "tests/**"
       - "requirements.txt"
       - ".github/workflows/generate-doggo.yml"
@@ -41,6 +42,12 @@ jobs:
 
       - name: Run test suite
         run: python -m pytest tests
+
+      - name: Audit GitHub contribution graph parity (warn-only)
+        env:
+          DOGGO_TOKEN: ${{ secrets.DOGGO_TOKEN }}
+          GITHUB_USERNAME: SamSurve
+        run: python scripts/audit_contribution_parity.py
 
       - name: Restore previous contribution snapshot
         continue-on-error: true

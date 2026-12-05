@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import time
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
 
@@ -95,6 +95,75 @@ def _short_status(s: str) -> str:
     if ":" in s:
         s = s.split(":", 1)[1].strip()
     return s[:70]
+
+
+def compute_month_labels(
+    grid_days: Dict[Tuple[int, int], Dict[str, Any]],
+    font: ImageFont.ImageFont | None = None,
+    min_gap: float = 4.0,
+) -> List[Tuple[int, str]]:
+    """
+    Compute non-overlapping (col, label) month headers from actual dates in grid_days.
+
+    Follows the Monday-on-or-before-the-1st rule: each (year, month) present in the
+    calendar is anchored on the Monday on or before date(year, month, 1). Labels whose
+    anchor falls outside the calendar window or lacks horizontal space (against the
+    grid's right edge or an earlier placed label) are suppressed rather than shifted.
+    """
+    if not grid_days:
+        return []
+
+    label_font = font or get_font(10)
+    date_to_col: Dict[date, int] = {}
+    week_sunday_to_col: Dict[date, int] = {}
+    months_present: Set[Tuple[int, int]] = set()
+    valid_cols: List[int] = []
+
+    for (col, _row), info in grid_days.items():
+        if not info or "date" not in info or not (0 <= col < WEEKS):
+            continue
+        dt = date.fromisoformat(info["date"])
+        date_to_col[dt] = col
+        week_sunday = dt - timedelta(days=(dt.weekday() + 1) % 7)
+        week_sunday_to_col.setdefault(week_sunday, col)
+        months_present.add((dt.year, dt.month))
+        valid_cols.append(col)
+
+    if not date_to_col:
+        return []
+
+    min_date = min(date_to_col)
+    max_date = max(date_to_col)
+    grid_right = GX + max(valid_cols) * STEP + CELL
+
+    candidates: List[Tuple[int, date, str]] = []
+    for year, month in sorted(months_present):
+        first_day = date(year, month, 1)
+        anchor = first_day - timedelta(days=first_day.weekday())
+        if anchor < min_date or anchor > max_date:
+            continue
+        col = date_to_col.get(anchor)
+        if col is None:
+            col = week_sunday_to_col.get(anchor - timedelta(days=1))
+        if col is None:
+            continue
+        candidates.append((col, first_day, MONTHS[month - 1]))
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+
+    placed: List[Tuple[int, str]] = []
+    prev_end_x = -float("inf")
+    for col, _first_day, label in candidates:
+        x = GX + col * STEP
+        width = float(label_font.getlength(label))
+        if x + width > grid_right:
+            continue
+        if placed and x < prev_end_x + min_gap:
+            continue
+        placed.append((col, label))
+        prev_end_x = x + width
+
+    return placed
 
 
 def expand_timeline(timeline: List[Dict[str, Any]], target_aligned: bool = True) -> List[Dict[str, Any]]:
@@ -223,14 +292,8 @@ def render_gif(
         s = f"Best day  {peak_day['count']} on {peak_day['date']}"
         d.text((W - 38 - d.textlength(s, font=f_sub), 34), s, fill=MUTED, font=f_sub)
 
-    last_month = None
-    for col in range(WEEKS):
-        info = next((grid_days.get((col, r)) for r in range(7) if (col, r) in grid_days), None)
-        if info:
-            dt = date.fromisoformat(info["date"])
-            if dt.month != last_month:
-                last_month = dt.month
-                d.text((GX + col * STEP, GY - 17), MONTHS[dt.month - 1], fill=FAINT, font=f_small)
+    for col, label in compute_month_labels(grid_days, font=f_small):
+        d.text((GX + col * STEP, GY - 17), label, fill=FAINT, font=f_small)
     for r, name in ((1, "Mon"), (3, "Wed"), (5, "Fri")):
         d.text((GX - 34, GY + r * STEP + 1), name, fill=FAINT, font=f_small)
     for col in range(WEEKS):

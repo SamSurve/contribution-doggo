@@ -353,12 +353,14 @@ def fetch_contributions_web(
     for row_s, col_s, lvl_s, dt_s in matches:
         r_i, c_i, l_i = int(row_s), int(col_s), int(lvl_s)
         day_id = f"contribution-day-component-{row_s}-{col_s}"
-        cnt = tooltip_map.get(day_id, l_i)
+        count_verified = day_id in tooltip_map
+        cnt = tooltip_map[day_id] if count_verified else l_i
         item = {
             "date": dt_s,
             "row": r_i,
             "col": c_i,
             "count": cnt,
+            "count_verified": count_verified,
             "commit_count": None,  # NEVER use total contribution counts as commit counts
             "commit_tracking_available": False,
             "level": l_i,
