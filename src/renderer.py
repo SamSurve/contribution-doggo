@@ -166,10 +166,56 @@ def compute_month_labels(
     return placed
 
 
+MAX_LOOP_MS = 58000
+
+
+def _visit_budget(n_visits: int) -> Dict[str, Any]:
+    """Return dynamic frame/duration budget parameters based on active visit count."""
+    if n_visits == 0:
+        return {
+            "intro_rest": 6, "intro_idle": 4, "look": 6, "outro_idle": 4, "outro_rest": 4,
+            "rest_dur": 200, "idle_dur": 140, "look_dur": 160, "end_dur": 380,
+            "ord_sniff": (0, 7), "ord_paw": (1, 2, 3, 5), "ord_happy": (0, 1),
+            "new_sniff": (0, 1, 2, 7), "new_paw": (0, 1, 2, 3, 4, 5), "new_happy": (0, 1, 2, 3),
+            "run_dur": 80, "walk_dur": 95, "sniff_dur": 105, "paw_dur": 100, "touch_dur": 170, "happy_dur": 105,
+        }
+    if n_visits <= 15:
+        return {
+            "intro_rest": 6, "intro_idle": 3, "look": 6, "outro_idle": 3, "outro_rest": 5,
+            "rest_dur": 200, "idle_dur": 130, "look_dur": 150, "end_dur": 360,
+            "ord_sniff": (0, 7), "ord_paw": (0, 1, 2, 3, 5), "ord_happy": (0, 1),
+            "new_sniff": (0, 1, 2, 7), "new_paw": (0, 1, 2, 3, 4, 5), "new_happy": (0, 1, 2, 3),
+            "run_dur": 75, "walk_dur": 90, "sniff_dur": 105, "paw_dur": 100, "touch_dur": 175, "happy_dur": 105,
+        }
+    if n_visits <= 65:
+        return {
+            "intro_rest": 4, "intro_idle": 2, "look": 4, "outro_idle": 2, "outro_rest": 5,
+            "rest_dur": 170, "idle_dur": 120, "look_dur": 135, "end_dur": 320,
+            "ord_sniff": (0, 7), "ord_paw": (0, 1, 2, 3, 5), "ord_happy": (0, 1),
+            "new_sniff": (0, 1, 2, 7), "new_paw": (0, 1, 2, 3, 4, 5), "new_happy": (0, 1, 2, 3),
+            "run_dur": 75, "walk_dur": 88, "sniff_dur": 98, "paw_dur": 92, "touch_dur": 165, "happy_dur": 98,
+        }
+    if n_visits <= 90:
+        return {
+            "intro_rest": 4, "intro_idle": 2, "look": 3, "outro_idle": 2, "outro_rest": 4,
+            "rest_dur": 150, "idle_dur": 110, "look_dur": 120, "end_dur": 280,
+            "ord_sniff": (0, 7), "ord_paw": (1, 3, 5), "ord_happy": (1,),
+            "new_sniff": (0, 2, 7), "new_paw": (0, 1, 2, 3, 4, 5), "new_happy": (0, 1, 3),
+            "run_dur": 65, "walk_dur": 75, "sniff_dur": 80, "paw_dur": 75, "touch_dur": 135, "happy_dur": 80,
+        }
+    # Dense calendar (> 90 active days): reduce dwell time while visiting every single active cell
+    return {
+        "intro_rest": 3, "intro_idle": 1, "look": 2, "outro_idle": 1, "outro_rest": 4,
+        "rest_dur": 120, "idle_dur": 90, "look_dur": 100, "end_dur": 220,
+        "ord_sniff": (7,), "ord_paw": (2, 3), "ord_happy": (),
+        "new_sniff": (0, 2, 7), "new_paw": (1, 2, 3, 5), "new_happy": (0, 1),
+        "run_dur": 55, "walk_dur": 60, "sniff_dur": 65, "paw_dur": 60, "touch_dur": 105, "happy_dur": 75,
+    }
+
+
 def expand_timeline(timeline: List[Dict[str, Any]], target_aligned: bool = True) -> List[Dict[str, Any]]:
-    """Turn the planner's coarse timeline into the final beat list (adds 'dur', 'alpha', 'stamp')."""
+    """Turn the planner's coarse timeline into the final beat list with a dynamic duration budget."""
     out: List[Dict[str, Any]] = []
-    n = len(timeline)
     groups: List[List[Dict[str, Any]]] = []
     for it in timeline:
         if groups and groups[-1][0]["state"] == it["state"] and groups[-1][0].get("target") == it.get("target"):
@@ -177,10 +223,14 @@ def expand_timeline(timeline: List[Dict[str, Any]], target_aligned: bool = True)
         else:
             groups.append([it])
 
+    n_visits = sum(1 for g in groups if g[0]["state"] == "paw_touch")
+    budget = _visit_budget(n_visits)
+
     def beat(src, **kw):
         b = {"x": src["x"], "y": src["y"], "facing_left": src["facing_left"], "state": src["state"],
              "frame": 0, "status": src["status"], "target": src.get("target"), "paws": set(src["paws"]),
-             "sparkle": False, "dur": 100, "paw_alpha": 1.0, "stamp": None, "age": 0, "dy": 0}
+             "sparkle": False, "dur": 100, "paw_alpha": 1.0, "stamp": None, "age": 0, "dy": 0,
+             "happy_k": 0.0}
         b.update(kw)
         return b
 
@@ -189,22 +239,33 @@ def expand_timeline(timeline: List[Dict[str, Any]], target_aligned: bool = True)
         st = g[0]["state"]
         first, last = g[0], g[-1]
         if st == "idle" and gi == 0:
-            for k in range(8):                           # sleeping, breathing
-                out.append(beat(first, state="rest", frame=k % 4, dur=240, status="Resting between patrols"))
-            for k in range(4):                           # stretch + blink awake
-                out.append(beat(first, state="idle", frame=k, dur=150, status="Waking up..."))
-        elif st == "idle":                               # final: settle back to sleep, paws fade
-            for k in range(4):
-                out.append(beat(first, state="idle", frame=k, dur=150, status="Back on guard"))
-            alphas = [0.8, 0.6, 0.4, 0.25, 0.12, 0.0]
-            for k, a in enumerate(alphas):
-                out.append(beat(first, state="rest", frame=k % 4, dur=170, paw_alpha=a,
+            for k in range(budget["intro_rest"]):
+                out.append(beat(first, state="rest", frame=k % 4, dur=budget["rest_dur"],
                                 status="Resting between patrols"))
-            out[-1]["dur"] = 400
+            for k in range(budget["intro_idle"]):
+                out.append(beat(first, state="idle", frame=k % 4, dur=budget["idle_dur"], status="Waking up..."))
+        elif st == "idle":                               # final: settle back to sleep, paws fade
+            for k in range(budget["outro_idle"]):
+                out.append(beat(first, state="idle", frame=k % 4, dur=budget["idle_dur"], status="Back on guard"))
+            n_outro = budget["outro_rest"]
+            for k in range(n_outro):
+                a = 0.0 if k == n_outro - 1 else round(max(0.0, 1.0 - (k + 1) / float(n_outro)), 2)
+                out.append(beat(first, state="rest", frame=k % 4, dur=budget["rest_dur"], paw_alpha=a,
+                                status="Resting between patrols"))
+            out[-1]["dur"] = budget["end_dur"]
             out[-1]["frame"] = 0
         elif st == "run":
             pts = [last_pos] + [(it["x"], it["y"]) for it in g]
-            total = len(g) * 3
+            px_dist = math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1])
+            is_return = (gi >= len(groups) - 2)
+            if is_return:
+                total = max(3, min(8, round(px_dist / 55) + 2))
+            elif n_visits > 90:
+                total = 1 if px_dist <= 54 else max(2, min(4, round(px_dist / 64)))
+            elif n_visits > 65:
+                total = 1 if px_dist <= 40 else max(2, min(5, round(px_dist / 48)))
+            else:
+                total = 1 if px_dist <= 24 else (2 if px_dist <= 64 else max(3, min(7, round(px_dist / 36))))
             fl = first["facing_left"]
             for k in range(1, total + 1):
                 t = _smooth(k / total)
@@ -213,16 +274,17 @@ def expand_timeline(timeline: List[Dict[str, Any]], target_aligned: bool = True)
                 f = seg - i0
                 x = round(pts[i0][0] + (pts[i0 + 1][0] - pts[i0][0]) * f)
                 y = round(pts[i0][1] + (pts[i0 + 1][1] - pts[i0][1]) * f)
-                slow = k <= 3 or k > total - 3
-                out.append(beat(g[min(k // 3, len(g) - 1)], x=x, y=y, facing_left=fl,
+                slow = total >= 3 and (k == 1 or k == total)
+                out.append(beat(g[min(k * len(g) // total, len(g) - 1)], x=x, y=y, facing_left=fl,
                                 state="walk" if slow else "run", frame=k,
-                                dur=95 if slow else 62))
+                                dur=budget["walk_dur"] if slow else budget["run_dur"]))
             last_pos = (last["x"], last["y"])
         elif st == "look_around":
-            for k in range(8):
-                out.append(beat(first, state="look_around", frame=k // 2, dur=170))
+            for k in range(budget["look"]):
+                out.append(beat(first, state="look_around", frame=k % 4, dur=budget["look_dur"]))
         elif st in ("sniff", "paw_touch", "happy"):
             tgt = first.get("target")
+            is_new = bool(tgt and tgt.get("is_new"))
             x, y, fl = first["x"], first["y"], first["facing_left"]
             tcx = GX + tgt["col"] * STEP + CELL / 2 if tgt else None
             if tgt and target_aligned:
@@ -231,27 +293,47 @@ def expand_timeline(timeline: List[Dict[str, Any]], target_aligned: bool = True)
                 else:
                     x = _x_for_anchor("paw_touch", 3, "paw", fl, tcx)
             if st == "sniff":
-                for k in range(8):
-                    lerp = min(1.0, (k + 1) / 3.0)
+                frames = budget["new_sniff"] if is_new else budget["ord_sniff"]
+                m = len(frames)
+                for idx, fr in enumerate(frames):
+                    lerp = 1.0 if idx == m - 1 else (idx + 1) / float(m)
                     px = round(last_pos[0] + (x - last_pos[0]) * lerp)
-                    out.append(beat(first, x=px, y=y, state="sniff", frame=k, dur=115, sparkle=True, age=k))
+                    out.append(beat(first, x=px, y=y, state="sniff", frame=fr,
+                                    dur=budget["sniff_dur"] + (15 if is_new else 0),
+                                    sparkle=True, age=idx))
             elif st == "paw_touch":
-                for k in range(6):
-                    b = beat(first, x=x, y=y, state="paw_touch", frame=k, dur=(160, 120, 140, 230, 130, 130)[k],
-                             sparkle=True, age=8 + k)
+                frames = budget["new_paw"] if is_new else budget["ord_paw"]
+                for idx, fr in enumerate(frames):
+                    dur = budget["touch_dur"] if fr == 3 else budget["paw_dur"]
+                    if is_new:
+                        dur += 15
+                    b = beat(first, x=x, y=y, state="paw_touch", frame=fr, dur=dur,
+                             sparkle=True, age=4 + idx)
                     if tgt:
                         cell = (tgt["col"], tgt["row"])
                         b["paws"].discard(cell)
-                        if k >= 3:
+                        if fr >= 3:
                             b["paws"].add(cell)
-                        if k == 3:
+                        if fr == 3:
                             b["stamp"] = cell
                     out.append(b)
             else:
-                for k in range(6):
-                    out.append(beat(first, x=x, y=y, state="happy", frame=k, dur=120, age=14 + k,
-                                    sparkle=k < 2))
+                frames = budget["new_happy"] if is_new else budget["ord_happy"]
+                m = len(frames)
+                for idx, fr in enumerate(frames):
+                    hk = max(0.0, 1.0 - idx / float(max(1, m)))
+                    out.append(beat(first, x=x, y=y, state="happy", frame=fr,
+                                    dur=budget["happy_dur"] + (10 if is_new else 0),
+                                    age=8 + idx, happy_k=hk,
+                                    sparkle=is_new or idx == 0))
             last_pos = (x, y)
+
+    # Cap total loop duration near MAX_LOOP_MS without skipping any square visits
+    total_ms = sum(b["dur"] for b in out)
+    if total_ms > MAX_LOOP_MS and total_ms > 0:
+        scale = MAX_LOOP_MS / float(total_ms)
+        for b in out:
+            b["dur"] = max(30, int(round(b["dur"] * scale / 10.0) * 10))
     return out
 
 
@@ -328,20 +410,33 @@ def render_gif(
         stamp_age = {k: idx - v for k, v in stamp_seen.items()}
         paws = b["paws"]
 
-        # target highlight: soft tint + hairline ring, eased in
+        # target highlight: soft tint + hairline ring, enhanced for newly committed squares
         if tgt and (b["sparkle"] or b["state"] in ("paw_touch", "happy")):
             tx0, ty0 = cell_origin(tgt["col"], tgt["row"])
-            k = min(1.0, (b["age"] + 1) / 3.0) if b["state"] != "happy" else max(0.0, 1 - (b["age"] - 14) / 5.0)
+            is_new = bool(tgt.get("is_new"))
+            k = min(1.0, (b["age"] + 1) / 2.0) if b["state"] != "happy" else b.get("happy_k", 0.5)
+            k = max(0.0, min(1.0, k))
+            fill_alpha = int((115 if is_new else 60) * k)
+            ring_alpha = int((240 if is_new else 195) * k)
             od.rounded_rectangle([tx0, ty0, tx0 + CELL - 1, ty0 + CELL - 1], radius=2,
-                                 fill=(255, 226, 150, int(70 * k)))
+                                 fill=(255, 226, 150, fill_alpha))
             od.rounded_rectangle([tx0 - 2, ty0 - 2, tx0 + CELL + 1, ty0 + CELL + 1], radius=4,
-                                 outline=GOLD + (int(210 * k),), width=1)
-            if b["state"] == "sniff":                    # scent wisps: three tiny rising dots
-                for j in range(3):
-                    ph = (b["frame"] * 0.5 + j * 0.9) % 3.0
-                    sx = tx0 + 2 + j * 4 + round(math.sin(ph * 2.2 + j) * 1.5)
-                    sy = ty0 - 4 - int(ph * 3)
-                    od.rectangle([sx, sy, sx + 1, sy + 1], fill=(255, 236, 190, int(200 * (1 - ph / 3.2))))
+                                 outline=GOLD + (ring_alpha,), width=2 if is_new else 1)
+            if is_new:
+                od.rounded_rectangle([tx0 - 4, ty0 - 4, tx0 + CELL + 3, ty0 + CELL + 3], radius=5,
+                                     outline=(255, 236, 190, int(130 * k)), width=1)
+            if b["state"] == "sniff":                    # scent wisps: rising dots (more for new commits)
+                n_dots = 5 if is_new else 3
+                for j in range(n_dots):
+                    ph = ((b["frame"] % 4) * 0.6 + j * 0.75) % 3.0
+                    sx = tx0 + 1 + (j * 3) % (CELL - 2) + round(math.sin(ph * 2.2 + j) * 1.5)
+                    sy = ty0 - 4 - int(ph * (3.5 if is_new else 2.5))
+                    od.rectangle([sx, sy, sx + 1, sy + 1], fill=(255, 236, 190, int(215 * (1 - ph / 3.4))))
+            if is_new and b["state"] == "happy" and b["sparkle"]:
+                sp = b["frame"] % 4
+                for sx_off, sy_off in ((-3, -3), (CELL + 2, -2), (-2, CELL + 2), (CELL + 2, CELL + 1)):
+                    px, py = tx0 + sx_off + (sp % 2), ty0 + sy_off - (sp % 2)
+                    od.rectangle([px, py, px + 1, py + 1], fill=GOLD + (220,))
             if b["stamp"] or (stamp_age.get((tgt["col"], tgt["row"]), 99) in (1, 2)):
                 a = stamp_age.get((tgt["col"], tgt["row"]), 0)
                 rr = 8 + a * 2

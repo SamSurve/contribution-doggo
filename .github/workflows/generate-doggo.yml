@@ -5,7 +5,7 @@ on:
   schedule:
     - cron: "23 */6 * * *"
   push:
-    branches: [main, "integration/**", "fix/**"]
+    branches: [main, "integration/**", "fix/**", "feat/**"]
     paths:
       - "doggo.py"
       - "src/**"
