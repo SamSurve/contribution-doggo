@@ -55,3 +55,25 @@ Authentication uses the `DOGGO_TOKEN` Actions secret for GraphQL queries. Tokens
 - **Grid**: same 53x7 geometry (GX/GY/CELL/STEP unchanged). Flat rounded cells, quieter labels, subtle gold tint + hairline ring on target, three rising scent dots, stamp ring on pawprint.
 - **Loop seam**: first and last frames are pixel-identical (paws fade during final rest).
 - **Output**: one shared palette for all frames (no flicker, no dither), per-frame durations, bundled Pillow font (no system fonts).
+
+## v3 — The Expressive Explorer (branch `feat/doggo-expressive-explorer`)
+
+- **Targets** (`select_top_targets` in `src/planner.py`): only the five highest-`count` days (public HTML total daily
+  contributions, never GraphQL `commit_count`), ties broken towards the more recent date, visited highest-first.
+  Fewer than five active days -> all of them; none -> no targets are invented. The full 53x7 grid is always rendered.
+  `is_new` days get a more special celebration but can never change the ranking or enter the top five.
+- **Choreography** (`expand_timeline` in `src/renderer.py`): rest -> wake -> lookout -> per target: eased run that ends exactly
+  on the sniff spot (soft amber approach ring) -> sniff -> paw-touch (stamp on the contact frame) -> tail wag (+ occasional
+  glance) -> run to the next rank -> return -> settle. Sniff/paw/wag frame sequences are picked by `crc32(date|col|row)`
+  (`variant_seed`), so identical calendars give byte-identical GIFs.
+- **Pacing**: `DURATION_BAND_S` — five visits land in 30-35 s (1 visit 12-16 s, empty 8-12 s); if a calendar's geometry
+  pushes it outside its band, beat durations are rescaled to the band centre.
+- **Purple Galaxy**: `LEVELS` are the five mandatory exact colours and are placed first in the shared GIF palette.
+  Warm accents: amber `#F8C860`, cream pawprints `#FFEEC4` (with a 1 px violet shadow for legibility on lavender cells).
+- **Footer**: `EXPLORING · k / 5`, `SNIFFING · SEPTEMBER 21`, `NEW COMMIT DETECTED!`, `PAWPRINT VERIFIED · k / 5`,
+  `EXPLORATION COMPLETE · 5 / 5`, plus five progress pips that fill only when a pawprint is actually stamped. Geometry lives
+  in `footer_geometry()` so layout is testable.
+- **Loop**: first and last frames are pixel-identical; pawprints stay until the final rest, then fade while the ticker resets
+  to `READY · TOP 5 DAYS`.
+- **QA** (`src/qa.py`, `scripts/preview_doggo.py`): decode the saved GIF and verify visits, exact level RGB in every frame,
+  palette contents, loop seam, jumps and clipping.

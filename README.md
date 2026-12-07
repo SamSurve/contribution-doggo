@@ -9,19 +9,20 @@ A premium animated pixel-art corgi companion that physically lives inside your G
 ## Features
 
 - 🐾 **Lives in the Grid**: The corgi trots directly across the 53×7 contribution squares, with paws aligned to the calendar rows.
-- 🔍 **Intelligent Sniffing**: Dynamically discovers active contribution squares, approaches them, and sniffs with animated scent sparkles.
-- 🐾 **Pawprints**: Leaves tiny glowing pawprints on visited contribution cells.
+- 🏆 **Top-5 Exploration**: Doggo visits only your five highest-contribution days (ranked by total daily contributions, ties go to the more recent day), highest first, while the whole 53×7 calendar stays visible and accurate.
+- 🔍 **Expressive Visits**: Each visit is run → sniff → paw-touch → pawprint stamp → happy tail wag, with deterministic per-day variations so no two visits look identical.
+- 🐾 **Pawprints**: Leaves warm cream pawprints on the five visited squares and shows real progress (`EXPLORING · 3 / 5`) in the footer.
 - 🎨 **Original Pixel Art**: Bespoke 32×22 corgi character with multi-frame running, idle breathing, head tilt, paw touch, and tail wag animations.
-- ⚡ **Dynamic & Future-Proof**: Automatically updates daily via GitHub Actions. New commits tomorrow appear on the next scheduled regeneration.
-- 🌙 **GitHub Dark Theme**: Styled to match GitHub's dark canvas (`#0d1117`), authentic contribution greens, month headers, weekday labels, and a live status ticker.
+- ⚡ **Dynamic & Future-Proof**: Automatically regenerates every six hours via GitHub Actions. New commits appear on the next scheduled regeneration.
+- 💜 **Purple Galaxy Theme**: Five exact contribution levels — Deep Space `#242033`, Dark Violet `#45336B`, Galaxy Purple `#6848A6`, Nebula Purple `#9671D9`, Starlight Lavender `#C9A7FF` — with warm amber/cream accents for the corgi, month headers, weekday labels, and a live status ticker.
 
 ## How It Works
 
-1. Fetches real contribution data from the GitHub GraphQL API (with public web endpoint fallback).
-2. Dynamically calculates coordinates and selects diverse targets across time and rows.
+1. Reads the public GitHub contribution calendar HTML, which is the visual source of truth for dates, positions, counts, levels, totals and the best day. The GraphQL API supplies commit-specific daily counts only (used to detect new commits) and never overwrites the public calendar data.
+2. Ranks active days by total contribution count and selects the top five as exploration targets.
 3. Plans an exploratory path with a full state machine (`IDLE` → `RUN` → `LOOK_AROUND` → `APPROACH` → `SNIFF` → `PAW_TOUCH` → `STAMP` → `CELEBRATE` → `LOOP`).
-4. Renders an optimized animated GIF with smooth frame timing and compact file size.
-5. GitHub Actions runs daily and publishes the latest GIF to the `output` branch.
+4. Renders an optimized animated GIF (~30–35 s for five visits, shared exact palette, seamless loop).
+5. GitHub Actions runs every six hours and publishes the latest GIF to the `output` branch.
 
 ## Known Limitations
 
@@ -42,3 +43,8 @@ python doggo.py
 ```
 
 Output is saved to `dist/contribution-doggo.gif`.
+## Previewing locally
+
+`python scripts/preview_doggo.py --out-dir preview` renders a preview GIF, a contact sheet and a verification
+report from the live public calendar. It refuses to write inside `dist/` or `data/`, never touches snapshots,
+and never publishes anything.
