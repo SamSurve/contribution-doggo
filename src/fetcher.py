@@ -389,54 +389,79 @@ def fetch_contributions_web(
 
 def validate_public_calendar(web_res: ContributionResult) -> None:
     """
-    Strictly validate that a public HTML calendar is structurally complete:
-    - Exact 53 x 7 grid (371 cells)
-    - Unique valid coordinates (0 <= col < 53, 0 <= row < 7)
-    - Unique valid ISO dates (YYYY-MM-DD)
-    - Valid contribution levels (0..4) and non-negative integer counts
-    - Every cell's tooltip count verified (never estimated count=level)
+    Strictly validate a public HTML calendar WITHOUT assuming all 371 grid positions are dates.
+
+    GitHub only renders days inside the current annual window, so the first and final weeks
+    may be partial (typically 365-366 cells; 371 only when the window ends on a Saturday).
+    Unused positions are never padded; the renderer shows them as empty Level 0 squares.
+
+    Every returned cell must have:
+    - a unique valid coordinate inside the 53 x 7 grid, matching its dictionary key;
+    - a unique valid ISO date; row == weekday (Sunday = row 0);
+    - a column equal to its chronological week offset from the first returned date's week;
+    - a valid level (0..4), a non-negative integer count and a verified tooltip count.
+    Together the dates must be a contiguous daily sequence covering a full annual window
+    (365..371 days, at most 53 week columns).
     """
     if getattr(web_res, "has_duplicate_coords", False):
         raise RuntimeError("Invalid public calendar: duplicate grid coordinates detected.")
 
     grid_days = web_res.grid_days
-    if len(grid_days) != 53 * 7:
-        raise RuntimeError(
-            f"Incomplete public calendar: expected 371 (53x7) cells, got {len(grid_days)}."
-        )
+    if not grid_days:
+        raise RuntimeError("Incomplete public calendar: no contribution cells returned.")
 
-    seen_dates: Set[str] = set()
-    for col in range(53):
-        for row in range(7):
-            item = grid_days.get((col, row))
-            if not isinstance(item, dict):
-                raise RuntimeError(f"Incomplete public calendar: missing cell ({col}, {row}).")
-            if item.get("col") != col or item.get("row") != row:
-                raise RuntimeError(
-                    f"Invalid public calendar coordinate at ({col}, {row}): "
-                    f"got ({item.get('col')}, {item.get('row')})."
-                )
-            if item.get("count_verified") is not True:
-                raise RuntimeError(
-                    f"Unverified public tooltip count at ({col}, {row}) date={item.get('date')!r}; "
-                    "refusing estimated count=level fallback."
-                )
-            cnt = item.get("count")
-            if isinstance(cnt, bool) or not isinstance(cnt, int) or cnt < 0:
-                raise RuntimeError(f"Invalid public contribution count at ({col}, {row}): {cnt!r}.")
-            lvl = item.get("level")
-            if isinstance(lvl, bool) or not isinstance(lvl, int) or not (0 <= lvl <= 4):
-                raise RuntimeError(f"Invalid public contribution level at ({col}, {row}): {lvl!r}.")
-            dt_s = item.get("date")
-            if not isinstance(dt_s, str) or len(dt_s) != 10:
-                raise RuntimeError(f"Invalid public calendar date at ({col}, {row}): {dt_s!r}.")
-            try:
-                date.fromisoformat(dt_s)
-            except ValueError as exc:
-                raise RuntimeError(f"Invalid ISO date at ({col}, {row}): {dt_s!r}.") from exc
-            if dt_s in seen_dates:
-                raise RuntimeError(f"Invalid public calendar: duplicate date {dt_s!r}.")
-            seen_dates.add(dt_s)
+    parsed: Dict[str, date] = {}
+    for key, item in grid_days.items():
+        if not isinstance(item, dict) or not isinstance(key, tuple) or len(key) != 2:
+            raise RuntimeError(f"Invalid public calendar cell at {key!r}.")
+        col, row = key
+        if not (isinstance(col, int) and isinstance(row, int) and 0 <= col < 53 and 0 <= row < 7):
+            raise RuntimeError(f"Invalid public calendar coordinate {key!r}: outside the 53x7 grid.")
+        if item.get("col") != col or item.get("row") != row:
+            raise RuntimeError(
+                f"Invalid public calendar coordinate at ({col}, {row}): "
+                f"got ({item.get('col')}, {item.get('row')})."
+            )
+        if item.get("count_verified") is not True:
+            raise RuntimeError(
+                f"Unverified public tooltip count at ({col}, {row}) date={item.get('date')!r}; "
+                "refusing estimated count=level fallback."
+            )
+        cnt = item.get("count")
+        if isinstance(cnt, bool) or not isinstance(cnt, int) or cnt < 0:
+            raise RuntimeError(f"Invalid public contribution count at ({col}, {row}): {cnt!r}.")
+        lvl = item.get("level")
+        if isinstance(lvl, bool) or not isinstance(lvl, int) or not (0 <= lvl <= 4):
+            raise RuntimeError(f"Invalid public contribution level at ({col}, {row}): {lvl!r}.")
+        dt_s = item.get("date")
+        if not isinstance(dt_s, str) or len(dt_s) != 10:
+            raise RuntimeError(f"Invalid public calendar date at ({col}, {row}): {dt_s!r}.")
+        try:
+            dt = date.fromisoformat(dt_s)
+        except ValueError as exc:
+            raise RuntimeError(f"Invalid ISO date at ({col}, {row}): {dt_s!r}.") from exc
+        if dt_s in parsed:
+            raise RuntimeError(f"Invalid public calendar: duplicate date {dt_s!r}.")
+        if row != (dt.weekday() + 1) % 7:
+            raise RuntimeError(f"Invalid weekday/row mapping at ({col}, {row}): {dt_s} is not row {row}.")
+        parsed[dt_s] = dt
+
+    first, last = min(parsed.values()), max(parsed.values())
+    n_days = (last - first).days + 1
+    if n_days != len(parsed):
+        raise RuntimeError(
+            f"Incomplete public calendar: dates are not contiguous ({len(parsed)} dates span {n_days} days)."
+        )
+    if not (365 <= n_days <= 371):
+        raise RuntimeError(
+            f"Incomplete public calendar: {n_days} days do not cover a full annual window (expected 365-371)."
+        )
+    first_sunday = first - timedelta(days=(first.weekday() + 1) % 7)
+    for (col, _row), item in grid_days.items():
+        dt = parsed[item["date"]]
+        week_start = dt - timedelta(days=(dt.weekday() + 1) % 7)
+        if col != (week_start - first_sunday).days // 7:
+            raise RuntimeError(f"Invalid week/column mapping at ({col}, {_row}): {item['date']}.")
 
 
 def _sanitize_token_error(exc: Exception, token: Optional[str] = None) -> str:

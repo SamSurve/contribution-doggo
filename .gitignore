@@ -8,3 +8,4 @@ dist/
 *.gif
 .pytest_cache/
 visual-redesign.diff
+preview/
